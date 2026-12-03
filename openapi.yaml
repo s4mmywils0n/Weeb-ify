@@ -30,7 +30,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/FavoriteInput"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "201":
           description: Favorite created
           content:
@@ -84,7 +90,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeInput"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "201":
           description: Anime record created
           content:
@@ -134,7 +146,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeInput"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Anime record updated
           content:
@@ -163,7 +181,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeUpdate"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Anime record updated
           content:
@@ -186,7 +210,13 @@ paths:
         - Anime
       summary: Delete an anime record
       operationId: deleteAnime
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Anime record deleted
         "404":
@@ -230,7 +260,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaInput"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "201":
           description: Manga record created
           content:
@@ -280,7 +316,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaInput"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Manga record updated
           content:
@@ -309,7 +351,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaUpdate"
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Manga record updated
           content:
@@ -332,7 +380,13 @@ paths:
         - Manga
       summary: Delete a manga record
       operationId: deleteManga
+      security:
+        - sessionCookie: []
       responses:
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "200":
           description: Manga record deleted
         "404":
@@ -341,6 +395,16 @@ paths:
           $ref: "#/components/responses/NotAcceptable"
 
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: PHPSESSID
+      description: >
+        Session cookie set by POST /login (HttpOnly, SameSite=Lax). Writes must be
+        same-origin and send Content-Type application/json; cross-site writes get 403.
+        CORS is not used for authentication: the API sends no Access-Control-Allow-Origin header.
+
   parameters:
     RecordId:
       name: id
@@ -659,6 +723,18 @@ components:
         - error
 
   responses:
+    Unauthorized:
+      description: Not logged in
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+    Forbidden:
+      description: Logged in but not allowed (not an admin), or a cross-site request was refused
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
     BadRequest:
       description: Invalid request or input
       content:

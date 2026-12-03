@@ -21,9 +21,8 @@ set_exception_handler(function (Throwable $e): void {
 
 $envPath = __DIR__ . '/.env';
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/app/core/Security.php';
+startSecureSession();
 
 
 if (file_exists($envPath)) {
@@ -68,15 +67,34 @@ $options = [
 ];
 
 
-// 2. Configure API headers
-header("Access-Control-Allow-Origin: *");
+// 2. Response headers.
+// No Access-Control-Allow-* headers: the site's own pages call the API from the same
+// origin, so other websites' scripts can't read our responses. CORS is a browser read
+// policy, NOT authentication: who you are always comes from the session below.
 header("Content-Type: application/json; charset=UTF-8");
-header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type");
+header("X-Content-Type-Options: nosniff");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    header("Allow: GET, POST, PUT, PATCH, DELETE, OPTIONS");
     http_response_code(204);
     exit;
+}
+
+// CSRF protection for cookie-authenticated writes (favorites, admin catalogue edits):
+//  1. the session cookie is SameSite=Lax (startSecureSession)
+//  2. refuse writes the browser says came from another site
+//  3. bodies must be application/json. A <form> on another site can't send that, and a
+//     script can only send it after a CORS preflight, which this API never approves.
+$unsafeMethod = in_array($_SERVER['REQUEST_METHOD'], ['POST', 'PUT', 'PATCH', 'DELETE'], true);
+if ($unsafeMethod && isCrossSiteRequest()) {
+    sendJson(403, ["error" => "Cross-site request refused"]);
+}
+
+if (in_array($_SERVER['REQUEST_METHOD'], ['POST', 'PUT', 'PATCH'], true)) {
+    $contentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? ''))[0]));
+    if ($contentType !== 'application/json') {
+        sendJson(415, ["error" => "Content-Type must be application/json"]);
+    }
 }
 
 //connect to the anime API

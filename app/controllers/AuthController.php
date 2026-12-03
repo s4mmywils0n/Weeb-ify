@@ -46,6 +46,7 @@ class AuthController
         if ($userId !== null) {
             // New session id on login (stops session-fixation attacks)
             session_regenerate_id(true);
+            rotateCsrfToken(); // a token seen before login can't be reused after it
             $_SESSION['user_id'] = $userId;
 
             // Back to the page that asked them to log in, otherwise the main page

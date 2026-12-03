@@ -19,17 +19,18 @@ require_once __DIR__ . '/../app/middleware/AuthMiddleware.php';
 require_once __DIR__ . '/../app/middleware/GuestMiddleware.php';
 require_once __DIR__ . '/../app/middleware/OwnsProfileMiddleware.php';
 require_once __DIR__ . '/../app/middleware/AdminMiddleware.php';
+require_once __DIR__ . '/../app/core/Security.php';
+require_once __DIR__ . '/../app/middleware/CsrfMiddleware.php';
 
 use App\Controllers\AuthController;
 use App\Middleware\AdminMiddleware;
 use App\Middleware\AuthMiddleware;
+use App\Middleware\CsrfMiddleware;
 use App\Middleware\GuestMiddleware;
 use App\Middleware\OwnsProfileMiddleware;
 
-// Sessions remember who is logged in between requests
-if (session_status() === PHP_SESSION_NONE) {
-   session_start();
-}
+// Sessions remember who is logged in between requests (HttpOnly, SameSite=Lax cookie)
+startSecureSession();
 
 
 // ---------------------------------------------------------------------------
@@ -141,7 +142,8 @@ $router->get('/products', fn() =>view('products'));
 // The page only calls the API; api.php checks admin again on every write.
 $router->get('/admin', fn() => view('admin'), [AuthMiddleware::class, AdminMiddleware::class]);
 
-$router->post('/logout',[AuthController::class, 'LogOut']);
+// POST forms carry a CSRF token (CsrfMiddleware runs first)
+$router->post('/logout', [AuthController::class, 'LogOut'], [CsrfMiddleware::class]);
 
 
 // Middleware (3rd argument) runs first, in order:
@@ -161,12 +163,12 @@ $router->get('/profile/{user}/favorites', function (string $user) {
 $router->get('/login', fn() => view('login'), [GuestMiddleware::class]);
 
 // Login form submits here: check the password, then go back to the page that needed login (or home)
-$router->post('/login', [AuthController::class, 'login'], [GuestMiddleware::class]);
+$router->post('/login', [AuthController::class, 'login'], [CsrfMiddleware::class, GuestMiddleware::class]);
 
 $router->get('/register', fn() => view('register'), [GuestMiddleware::class]);
 
 // Sign-up form submits here: validate, check username/email, create the user
-$router->post('/register', [AuthController::class, 'register'], [GuestMiddleware::class]);
+$router->post('/register', [AuthController::class, 'register'], [CsrfMiddleware::class, GuestMiddleware::class]);
 
 
 

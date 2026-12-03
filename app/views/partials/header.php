@@ -94,6 +94,7 @@ $suggestionCount = $catalogueType === 'manga' ? 10 : 5;
     <div class="account-menu">
         <span class="eyebrow"><?= $e($loggedInName) ?></span>
         <form method="post" action="<?= BASE_URL ?>/logout">
+            <?= csrfField() ?>
             <button type="submit" class="back-link">Log out</button>
         </form>
     </div>

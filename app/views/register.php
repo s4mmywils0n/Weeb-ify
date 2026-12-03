@@ -33,6 +33,7 @@ require __DIR__ . '/partials/header.php';
             <?php endif; ?>
 
             <form class="auth-form" action="<?= BASE_URL ?>/register" method="post" novalidate>
+                <?= csrfField() ?>
                 <div class="form-field">
                     <label for="firstName">First name</label>
                     <input id="firstName" name="first_name" type="text" autocomplete="given-name" value="<?= $value('firstName') ?>" required<?= $invalid('firstName') ?>>

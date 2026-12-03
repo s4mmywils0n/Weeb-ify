@@ -25,6 +25,7 @@ require __DIR__ . '/partials/header.php';
             <?php endif; ?>
 
             <form class="auth-form" action="<?= BASE_URL ?>/login" method="post">
+                <?= csrfField() ?>
                 <div class="form-field">
                     <label for="login">Email or username</label>
                     <input id="login" name="login" type="text" autocomplete="username" value="<?= htmlspecialchars($old['login'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>

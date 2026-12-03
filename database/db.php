@@ -3,9 +3,7 @@
 //connect to the database
 //add like 500 animes to the database lmao
 
-header("Access-Control-Allow-Origin: *");
 header("Content-Type: application/json; charset=UTF-8");
-header("Access-Control-Allow-Headers: Content-Type");
 
 try {
 $envPath = __DIR__ . '/../.env';

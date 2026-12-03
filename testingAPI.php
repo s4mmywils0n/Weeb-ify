@@ -11,10 +11,7 @@
 // try setting up the db too whenever you get the time to do it cy sent you the slim video on disc but if anything still try on railway if u can
                              
 
-header("Access-Control-Allow-Origin: *");
 header("Content-Type: text/html; charset=UTF-8");
-header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
