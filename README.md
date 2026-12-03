@@ -16,3 +16,16 @@ we are using PHP for our web app development, as well as Docker for our vm and M
 
 ## API Documentation
 
+## Running with Docker
+
+Build and start the application:
+
+```sh
+docker build -t weeb-ify .
+docker run --rm -p 8080:80 -v /absolute/path/to/.env:/var/www/html/.env:ro weeb-ify
+```
+
+Open `http://localhost:8080`. The mounted `.env` file should contain the PostgreSQL
+connection settings `host`, `port`, `database`, `user`, and `password`. The `.env`
+file is intentionally excluded from the Docker build context.
+
