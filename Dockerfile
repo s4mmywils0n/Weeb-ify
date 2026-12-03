@@ -4,6 +4,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libcurl4-openssl-dev libpq-dev \
     && docker-php-ext-install -j"$(nproc)" curl pdo_pgsql \
     && a2enmod rewrite \
+    # ── FIX: Remove conflicting MPMs and force mpm_prefork ──
+    && rm -f /etc/apache2/mods-enabled/mpm_event.* /etc/apache2/mods-enabled/mpm_worker.* \
+    && a2enmod mpm_prefork \
+    # ────────────────────────────────────────────────────────
     && printf '%s\n' \
         '<Directory /var/www/html>' \
         '    AllowOverride All' \
