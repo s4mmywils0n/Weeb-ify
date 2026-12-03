@@ -26,7 +26,7 @@ RUN composer install --no-dev --no-interaction --prefer-dist --no-progress --no-
 
 COPY . .
 
-EXPOSE 80
+EXPOSE 8080
 
 # ... your existing Dockerfile content ...
 
