@@ -1,0 +1,2227 @@
+{
+  "info": {
+    "_postman_id": "6be7537c-5d54-401a-bbc9-bfe27cf8daee",
+    "name": "Weeb-ify API tests",
+    "description": "Regression tests for api.php. Run the whole collection in order (Collection Runner or newman).\n\nSet these in a Postman environment (never commit real passwords):\n- siteUrl: http://localhost:8000 (php -S) or http://localhost/Weeb-ify (XAMPP)\n- userLogin / userPassword: a normal test account\n- adminLogin / adminPassword: a test account with is_admin = true (optional)\n\nThe run logs in through the website's /login form (CSRF token included), uses the PHPSESSID cookie for the API calls, and cleans up everything it creates.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Setup",
+      "item": [
+        {
+          "name": "Get logout token (home page)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{siteUrl}}/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Home page loads\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Pull the CSRF token out of the page's HTML (it is in a hidden <input name=\"csrf_token\">)",
+                  "const m = pm.response.text().match(/name=\"csrf_token\" value=\"([0-9a-f]+)\"/);",
+                  "pm.collectionVariables.set(\"logoutToken\", m ? m[1] : \"\");",
+                  "",
+                  "// No token in the header means nobody is logged in: the next request is skipped."
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Log out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{siteUrl}}/logout",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "csrf_token",
+                  "value": "{{logoutToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"logoutToken\")) {",
+                  "    console.log(\"Not logged in, skipping logout\");",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Logout redirects (302)\", () => pm.response.to.have.status(302));",
+                  "pm.collectionVariables.set(\"logoutToken\", \"\");"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ],
+      "description": "Makes sure the run starts logged out, so the 'logged out' tests are real."
+    },
+    {
+      "name": "1. Public catalogue (no login)",
+      "item": [
+        {
+          "name": "List anime (defaults)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"JSON content type\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\"));",
+                  "const rows = pm.response.json();",
+                  "pm.test(\"Body is an array of at most 20 records (default limit)\", () => {",
+                  "    pm.expect(rows).to.be.an(\"array\");",
+                  "    pm.expect(rows.length).to.be.at.most(20);",
+                  "});",
+                  "pm.test(\"Catalogue has data (run the seed scripts if this fails)\", () => pm.expect(rows.length).to.be.above(0));",
+                  "pm.test(\"Records have id and title\", () => rows.forEach(r => {",
+                  "    pm.expect(r).to.have.property(\"id\");",
+                  "    pm.expect(r).to.have.property(\"title\");",
+                  "}));",
+                  "pm.test(\"Default order is id ascending\", () => {",
+                  "    for (let i = 1; i < rows.length; i++) pm.expect(Number(rows[i].id)).to.be.above(Number(rows[i - 1].id));",
+                  "});",
+                  "if (rows.length) {",
+                  "    pm.collectionVariables.set(\"animeId\", rows[0].id);",
+                  "    pm.collectionVariables.set(\"page1LastId\", rows[rows.length - 1].id);",
+                  "    const withKitsu = rows.find(r => r.anime_id);",
+                  "    pm.collectionVariables.set(\"kitsuAnimeId\", withKitsu ? withKitsu.anime_id : \"\");",
+                  "}",
+                  "pm.collectionVariables.set(\"nextCursor\", pm.response.headers.get(\"X-Next-Cursor\") || \"\");",
+                  "pm.test(\"No previous-page cursor on page 1\", () => pm.expect(pm.response.headers.has(\"X-Prev-Cursor\")).to.be.false);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Next page with the cursor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?after={{nextCursor}}"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"nextCursor\")) { console.log(\"Only one page of anime, skipping\"); pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json();",
+                  "pm.test(\"Page 2 starts after the last record of page 1\", () => {",
+                  "    pm.expect(Number(rows[0].id)).to.be.above(Number(pm.collectionVariables.get(\"page1LastId\")));",
+                  "});",
+                  "pm.test(\"Page 2 has a previous-page cursor\", () => pm.expect(pm.response.headers.has(\"X-Prev-Cursor\")).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Limit 5",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?limit=5"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"At most 5 records\", () => pm.expect(pm.response.json().length).to.be.at.most(5));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Filter by show type TV",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?showtype=TV"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Every record is TV\", () => pm.response.json().forEach(r => pm.expect(r.show_type).to.eql(\"TV\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Filter by category Action",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?category[]=Action"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Every record has the Action category\", () => pm.response.json().forEach(r => {",
+                  "    const g = Array.isArray(r.genres) ? r.genres : String(r.genres || \"\");",
+                  "    pm.expect(g).to.include(\"Action\");",
+                  "}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sort by popularity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?sort=popularity_asc&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"popularity_rank never goes down (empty ranks last)\", () => {",
+                  "    const ranks = pm.response.json().map(r => r.popularity_rank === null ? Infinity : Number(r.popularity_rank));",
+                  "    for (let i = 1; i < ranks.length; i++) pm.expect(ranks[i]).to.be.at.least(ranks[i - 1]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search by title",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?q=a&limit=5"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Every title contains the search text\", () => pm.response.json().forEach(r => pm.expect(String(r.title).toLowerCase()).to.include(\"a\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: invalid sort",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?sort=banana"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Allowed'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Allowed\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?limit=7"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Invalid limit'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Invalid limit\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: after and before together",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?after=x&before=y"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'not both'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"not both\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: tampered cursor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?after=not-a-real-cursor"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'cursor'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"cursor\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: search text over 100 characters",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime?q=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'too long'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"too long\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get one anime",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime/{{animeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"It is the requested record\", () => pm.expect(String(pm.response.json().id)).to.eql(String(pm.collectionVariables.get(\"animeId\"))));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Not found: anime that does not exist",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime/999999999"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Record not found'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Record not found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Not found: unknown endpoint",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/dragons"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Endpoint not found'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Endpoint not found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Not found: non-numeric id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime/abc"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Endpoint not found'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Endpoint not found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List manga, type manga",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/manga?mangatype=manga"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json();",
+                  "pm.test(\"Every record is of type manga\", () => rows.forEach(r => pm.expect(r.manga_type).to.eql(\"manga\")));",
+                  "const withKitsu = rows.find(r => r.manga_id);",
+                  "pm.collectionVariables.set(\"kitsuMangaId\", withKitsu ? withKitsu.manga_id : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: invalid manga age rating",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/manga?agerating=X"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Invalid agerating'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Invalid agerating\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OPTIONS lists the allowed methods",
+          "request": {
+            "method": "OPTIONS",
+            "header": [],
+            "url": "{{apiUrl}}/anime"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Allow header lists GET and POST\", () => {",
+                  "    pm.expect(pm.response.headers.get(\"Allow\")).to.include(\"GET\");",
+                  "    pm.expect(pm.response.headers.get(\"Allow\")).to.include(\"POST\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "Public reads: filters, sorting, cursor pagination and rejected input. Saves IDs used later."
+    },
+    {
+      "name": "2. Security while logged out",
+      "item": [
+        {
+          "name": "401: create anime without login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman should not create this\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Login required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Login required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "415: create anime with the wrong content type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "title=x"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 415\", () => pm.response.to.have.status(415));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'application/json'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"application/json\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "401: list favorites without login",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Login required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Login required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "401: add favorite without login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Login required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Login required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "401: list users without login",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/user"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Login required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Login required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "403: write from another website (Origin header)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Origin",
+                "value": "https://evil.example"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Cross-site'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Cross-site\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "403: delete from another website (Sec-Fetch-Site)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Sec-Fetch-Site",
+                "value": "cross-site"
+              }
+            ],
+            "url": "{{apiUrl}}/anime/{{animeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Cross-site'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Cross-site\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "Every protected route refuses anonymous and cross-site requests."
+    },
+    {
+      "name": "3. Favorites as a normal user",
+      "item": [
+        {
+          "name": "Open login page (user)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{siteUrl}}/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login page loads (200, not a redirect: nobody is logged in)\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Pull the CSRF token out of the page's HTML (it is in a hidden <input name=\"csrf_token\">)",
+                  "const m = pm.response.text().match(/name=\"csrf_token\" value=\"([0-9a-f]+)\"/);",
+                  "pm.collectionVariables.set(\"loginToken\", m ? m[1] : \"\");",
+                  "",
+                  "pm.test(\"Page has a CSRF token\", () => pm.expect(pm.collectionVariables.get(\"loginToken\")).to.not.be.empty);"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Log in (user)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{siteUrl}}/login",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "csrf_token",
+                  "value": "{{loginToken}}"
+                },
+                {
+                  "key": "login",
+                  "value": "{{userLogin}}"
+                },
+                {
+                  "key": "password",
+                  "value": "{{userPassword}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Credentials are set (userLogin, userPassword)\", () => {",
+                  "    pm.expect(pm.variables.get(\"userLogin\"), \"set userLogin in your Postman environment\").to.not.be.empty;",
+                  "});",
+                  "pm.test(\"Login succeeds: 302 redirect (422 means wrong login or password)\", () => pm.response.to.have.status(302));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Clean up: remove the test favorite if it is left over",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id={{kitsuAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 (removed) or 404 (was not there)\", () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add a favorite (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": {{kitsuAnimeId}}\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201 Created\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Body confirms it\", () => {",
+                  "    const b = pm.response.json();",
+                  "    pm.expect(b.success).to.eql(true);",
+                  "    pm.expect(b.type).to.eql(\"anime\");",
+                  "    pm.expect(String(b.anime_id)).to.eql(String(pm.collectionVariables.get(\"kitsuAnimeId\")));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add the same favorite again (200, idempotent)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": {{kitsuAnimeId}}\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200 (already there, nothing changed)\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check one title is a favorite",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id={{kitsuAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"isFavorite is true\", () => pm.expect(pm.response.json().isFavorite).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List my favorites (saved in the database)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json();",
+                  "const mine = rows.find(r => String(r.anime_id) === String(pm.collectionVariables.get(\"kitsuAnimeId\")));",
+                  "pm.test(\"The new favorite is in the list\", () => pm.expect(mine).to.not.be.undefined);",
+                  "pm.test(\"It is joined with the catalogue (has a title)\", () => pm.expect(mine.title).to.be.a(\"string\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add a manga favorite",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"manga\",\n  \"manga_id\": {{kitsuMangaId}}\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"kitsuMangaId\")) { console.log(\"No manga with a Kitsu ID, skipping\"); pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 or 200\", () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                  "pm.test(\"Type is manga\", () => pm.expect(pm.response.json().type).to.eql(\"manga\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove the manga favorite",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=manga&manga_id={{kitsuMangaId}}"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"kitsuMangaId\")) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: unknown type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"movie\",\n  \"anime_id\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Invalid type'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Invalid type\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: both anime_id and manga_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"anime_id\": 1,\n  \"manga_id\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'only one'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"only one\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: unknown field",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": 1,\n  \"rating\": 5\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Unknown field'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Unknown field\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: broken JSON",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"type\": \"anime\", "
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Invalid JSON'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Invalid JSON\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: missing id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'valid anime_id'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"valid anime_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: anime that does not exist",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": 999999999\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404 (the database's foreign key refuses it)\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Says it does not exist\", () => pm.expect(pm.response.json().error).to.include(\"does not exist\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Clean up: in case the previous test inserted a row",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id=999999999"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"404 expected (nothing was inserted)\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "405: PUT is not allowed on favorites",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/favorites?type=anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"anime\",\n  \"anime_id\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 405\", () => pm.response.to.have.status(405));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Allow header\", () => pm.expect(pm.response.headers.get(\"Allow\")).to.include(\"DELETE\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove the favorite",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id={{kitsuAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"success is true\", () => pm.expect(pm.response.json().success).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove it again (404)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id={{kitsuAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Favorite not found'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Favorite not found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check it is gone",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/favorites?type=anime&anime_id={{kitsuAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"isFavorite is false\", () => pm.expect(pm.response.json().isFavorite).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "403: normal user cannot create anime",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman should not create this\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Admin access required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Admin access required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "403: normal user cannot list users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/user"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Admin access required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Admin access required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Log out user: Get logout token (home page)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{siteUrl}}/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Home page loads\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Pull the CSRF token out of the page's HTML (it is in a hidden <input name=\"csrf_token\">)",
+                  "const m = pm.response.text().match(/name=\"csrf_token\" value=\"([0-9a-f]+)\"/);",
+                  "pm.collectionVariables.set(\"logoutToken\", m ? m[1] : \"\");",
+                  "",
+                  "// No token in the header means nobody is logged in: the next request is skipped."
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Log out user: Log out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{siteUrl}}/logout",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "csrf_token",
+                  "value": "{{logoutToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"logoutToken\")) {",
+                  "    console.log(\"Not logged in, skipping logout\");",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Logout redirects (302)\", () => pm.response.to.have.status(302));",
+                  "pm.collectionVariables.set(\"logoutToken\", \"\");"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ],
+      "description": "Logs in with userLogin / userPassword (a normal, non-admin account) and runs the favorites workflow. Leaves no favorites behind. Skipped when userLogin is empty.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get(\"userLogin\")) { console.log(\"userLogin not set, skipping\"); pm.execution.skipRequest(); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Catalogue editing as admin",
+      "item": [
+        {
+          "name": "Open login page (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{siteUrl}}/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login page loads (200, not a redirect: nobody is logged in)\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Pull the CSRF token out of the page's HTML (it is in a hidden <input name=\"csrf_token\">)",
+                  "const m = pm.response.text().match(/name=\"csrf_token\" value=\"([0-9a-f]+)\"/);",
+                  "pm.collectionVariables.set(\"loginToken\", m ? m[1] : \"\");",
+                  "",
+                  "pm.test(\"Page has a CSRF token\", () => pm.expect(pm.collectionVariables.get(\"loginToken\")).to.not.be.empty);"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Log in (admin)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{siteUrl}}/login",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "csrf_token",
+                  "value": "{{loginToken}}"
+                },
+                {
+                  "key": "login",
+                  "value": "{{adminLogin}}"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Credentials are set (adminLogin, adminPassword)\", () => {",
+                  "    pm.expect(pm.variables.get(\"adminLogin\"), \"set adminLogin in your Postman environment\").to.not.be.empty;",
+                  "});",
+                  "pm.test(\"Login succeeds: 302 redirect (422 means wrong login or password)\", () => pm.response.to.have.status(302));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Rejected: create without a title",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"show_type\": \"TV\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'title is required'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"title is required\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: create with an unknown field",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"x\",\n  \"director\": \"nobody\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Unknown field'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Unknown field\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create a test anime (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman test {{$timestamp}}\",\n  \"show_type\": \"TV\",\n  \"episode_count\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 201 Created\", () => pm.response.to.have.status(201));",
+                  "const b = pm.response.json();",
+                  "pm.test(\"Returns the stored record with a new id\", () => {",
+                  "    pm.expect(b.id).to.be.a(\"number\");",
+                  "    pm.expect(b.title).to.include(\"Postman test\");",
+                  "    pm.expect(b.episode_count).to.eql(1);",
+                  "});",
+                  "pm.collectionVariables.set(\"createdAnimeId\", b.id);",
+                  "pm.collectionVariables.set(\"createdTitle\", b.title);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read it back (persisted)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Same title as created\", () => pm.expect(pm.response.json().title).to.eql(pm.collectionVariables.get(\"createdTitle\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "PATCH one field",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"episode_count\": 2\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test(\"episode_count changed\", () => pm.expect(b.episode_count).to.eql(2));",
+                  "pm.test(\"Other fields kept\", () => {",
+                  "    pm.expect(b.title).to.eql(pm.collectionVariables.get(\"createdTitle\"));",
+                  "    pm.expect(b.show_type).to.eql(\"TV\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: PATCH with an empty title",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Title cannot be empty'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Title cannot be empty\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: PATCH with an unknown field",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"director\": \"nobody\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Unknown field'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Unknown field\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "PUT replaces the record",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman test replaced\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test(\"Title replaced\", () => pm.expect(b.title).to.eql(\"Postman test replaced\"));",
+                  "pm.test(\"Fields not sent are now null\", () => {",
+                  "    pm.expect(b.show_type).to.be.null;",
+                  "    pm.expect(b.episode_count).to.be.null;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "405: DELETE on the whole collection",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/anime"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 405\", () => pm.response.to.have.status(405));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Allow header\", () => pm.expect(pm.response.headers.get(\"Allow\")).to.include(\"POST\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete the test anime",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Confirmation message\", () => pm.expect(pm.response.json().message).to.include(\"deleted\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "It is gone (404)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/anime/{{createdAnimeId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'Record not found'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"Record not found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List users without password hashes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/user"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json();",
+                  "pm.test(\"Array of users\", () => pm.expect(rows).to.be.an(\"array\").that.is.not.empty);",
+                  "pm.test(\"No password field on any user\", () => rows.forEach(u => pm.expect(u).to.not.have.property(\"password\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rejected: invalid users page",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/user?page=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"JSON error body\", () => {",
+                  "    pm.response.to.have.header(\"Content-Type\");",
+                  "    pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\");",
+                  "    pm.expect(pm.response.json()).to.have.property(\"error\").that.is.a(\"string\");",
+                  "});",
+                  "",
+                  "pm.test(\"Message mentions 'page'\", () => {",
+                  "    pm.expect(pm.response.json().error).to.include(\"page\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Log out admin: Get logout token (home page)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{siteUrl}}/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Home page loads\", () => pm.response.to.have.status(200));",
+                  "",
+                  "// Pull the CSRF token out of the page's HTML (it is in a hidden <input name=\"csrf_token\">)",
+                  "const m = pm.response.text().match(/name=\"csrf_token\" value=\"([0-9a-f]+)\"/);",
+                  "pm.collectionVariables.set(\"logoutToken\", m ? m[1] : \"\");",
+                  "",
+                  "// No token in the header means nobody is logged in: the next request is skipped."
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Log out admin: Log out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{siteUrl}}/logout",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "csrf_token",
+                  "value": "{{logoutToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"logoutToken\")) {",
+                  "    console.log(\"Not logged in, skipping logout\");",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Logout redirects (302)\", () => pm.response.to.have.status(302));",
+                  "pm.collectionVariables.set(\"logoutToken\", \"\");"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ],
+      "description": "Logs in with adminLogin / adminPassword (an account with is_admin = true), creates, edits and deletes a test anime. Leaves nothing behind. Skipped when adminLogin is empty.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.variables.get(\"adminLogin\")) { console.log(\"adminLogin not set, skipping\"); pm.execution.skipRequest(); }"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "siteUrl",
+      "value": "http://localhost:8000",
+      "type": "string",
+      "description": "Website root"
+    },
+    {
+      "key": "apiUrl",
+      "value": "{{siteUrl}}/api.php",
+      "type": "string",
+      "description": "API root"
+    },
+    {
+      "key": "userLogin",
+      "value": "",
+      "type": "string",
+      "description": "Set in your environment"
+    },
+    {
+      "key": "userPassword",
+      "value": "",
+      "type": "string",
+      "description": "Set in your environment"
+    },
+    {
+      "key": "adminLogin",
+      "value": "",
+      "type": "string",
+      "description": "Set in your environment (optional)"
+    },
+    {
+      "key": "adminPassword",
+      "value": "",
+      "type": "string",
+      "description": "Set in your environment (optional)"
+    },
+    {
+      "key": "animeId",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "page1LastId",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "nextCursor",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "kitsuAnimeId",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "kitsuMangaId",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "createdAnimeId",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "createdTitle",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "loginToken",
+      "value": "",
+      "type": "string",
+      "description": ""
+    },
+    {
+      "key": "logoutToken",
+      "value": "",
+      "type": "string",
+      "description": ""
+    }
+  ]
+}

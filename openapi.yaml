@@ -1,71 +1,114 @@
 openapi: 3.0.3
 
 info:
-  title: Weeb Database API
-  description: REST API for managing anime and manga records and user favorites.
-  version: 1.0.0
+  title: Weeb-ify API
+  version: 1.1.0
+  description: |
+    JSON REST API for the Weeb-ify anime and manga catalogue, user favorites and
+    (admin-only) user accounts. Implemented by `api.php` in the project root.
+
+    **Formats.** Every response body is JSON (`Content-Type: application/json; charset=UTF-8`).
+    The `Accept` header is not checked. Request bodies on `POST`, `PUT` and `PATCH` must be
+    sent as `Content-Type: application/json`; anything else gets `415`, even before routing
+    or authentication.
+
+    **Authentication.** The API uses the PHP session cookie (`PHPSESSID`) created by the
+    website's login form (`/login`, an HTML page outside this API). There is no token login
+    endpoint in the API.
+
+    **Permissions.**
+    - Catalogue reads (`GET /anime`, `/manga`) are public.
+    - Catalogue writes (`POST`, `PUT`, `PATCH`, `DELETE`) and everything under `/user`
+      require a logged-in user (`401` otherwise) whose `user.is_admin` is true (`403`
+      otherwise). Admin rights are read from the database on every request.
+    - `/favorites` requires a logged-in user and only ever touches that user's rows.
+
+    **Cross-site requests.** `POST`, `PUT`, `PATCH` and `DELETE` requests that the browser
+    marks as cross-site (`Sec-Fetch-Site` or a foreign `Origin`) get `403`. The API sends no
+    `Access-Control-Allow-Origin` header.
+
+    **Errors.** Errors are a JSON object with an `error` message. Unexpected server errors
+    (for example a database error while saving a catalogue record) are logged on the server
+    and returned as `500` with a generic message.
+
+    **Order of checks.** `OPTIONS` → cross-site check (`403`) → `Content-Type` check (`415`)
+    → database connection (`500`) → route match (`404`) → admin check (`401`/`403`) →
+    the operation itself.
 
 servers:
-  - url: http://localhost/weeb_project/api.php
-    description: Local development server
+  - url: http://localhost:8000/api.php
+    description: PHP built-in server (`php -S localhost:8000 -t public`)
+  - url: http://localhost/Weeb-ify/api.php
+    description: Apache / XAMPP with the project in the web root
 
 tags:
   - name: Anime
-    description: Operations for anime records
+    description: Anime catalogue (public reads, admin writes)
   - name: Manga
-    description: Operations for manga records
+    description: Manga catalogue (public reads, admin writes)
   - name: Favorites
-    description: Operations for anime and manga favorites
+    description: The logged-in user's favorite anime and manga
+  - name: Users
+    description: User accounts (admin only)
 
 paths:
-  /favorites:
-    post:
-      tags:
-        - Favorites
-      summary: Add an anime or manga to the current user's favorites
-      operationId: addFavorite
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FavoriteInput"
-      security:
-        - sessionCookie: []
-      responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "201":
-          description: Favorite created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FavoriteResult"
-        "200":
-          description: Favorite already exists
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FavoriteResult"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "405":
-          description: Only POST is allowed
-
+  # ------------------------------------------------------------------ anime
   /anime:
     get:
-      tags:
-        - Anime
-      summary: Get all anime
-      operationId: getAnimeList
+      tags: [Anime]
+      summary: List anime
+      description: |
+        Filtered, sorted, cursor-paginated list. The body is a plain JSON array; the cursors
+        for the neighbouring pages come back in the `X-Next-Cursor` and `X-Prev-Cursor`
+        headers (only present when such a page exists). Any value outside the allowed lists
+        gets `400` with a message naming the allowed values.
+      operationId: listAnime
       parameters:
-        - $ref: "#/components/parameters/Page"
-        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Search"
+        - name: showtype
+          in: query
+          description: Show type (matches the `show_type` column exactly).
+          schema:
+            type: string
+            enum: [TV, movie, OVA, ONA, special, music]
+        - name: agerating
+          in: query
+          description: Age rating (matches the `age_rating` column exactly).
+          schema:
+            type: string
+            enum: [G, PG, R]
+        - name: category[]
+          in: query
+          description: |
+            Categories; a record must have **all** of the given categories in `genres`.
+            A single `category=Action` is also accepted.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [Action, Adventure, Comedy, Drama, Fantasy, Horror, Isekai, Mecha,
+                     Music, Mystery, Psychological, Romance, Seinen, Shounen,
+                     Slice of Life, Sports, Supernatural, Thriller]
+        - $ref: "#/components/parameters/Sort"
+        - name: limit
+          in: query
+          description: Records per page.
+          schema:
+            type: integer
+            enum: [5, 10, 20]
+            default: 20
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
       responses:
         "200":
-          description: List of anime records
+          description: One page of anime
+          headers:
+            X-Next-Cursor:
+              $ref: "#/components/headers/XNextCursor"
+            X-Prev-Cursor:
+              $ref: "#/components/headers/XPrevCursor"
           content:
             application/json:
               schema:
@@ -74,43 +117,42 @@ paths:
                   $ref: "#/components/schemas/Anime"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     post:
-      tags:
-        - Anime
-      summary: Create an anime record
+      tags: [Anime]
+      summary: Create an anime (admin)
+      description: |
+        Only the fields in `AnimeInput` are accepted; any other field gets
+        `400 Unknown field provided`. `title` is required. Database errors (for example a
+        duplicate `anime_id` or a value of the wrong type) return the generic `500`.
       operationId: createAnime
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeInput"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "201":
-          description: Anime record created
+          description: Created; the full stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Anime"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -119,123 +161,164 @@ paths:
       - $ref: "#/components/parameters/RecordId"
 
     get:
-      tags:
-        - Anime
-      summary: Get an anime by ID
-      operationId: getAnimeById
+      tags: [Anime]
+      summary: Get one anime
+      operationId: getAnime
       responses:
         "200":
-          description: Anime record found
+          description: The anime
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Anime"
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     put:
-      tags:
-        - Anime
-      summary: Replace an anime record
+      tags: [Anime]
+      summary: Replace an anime (admin)
+      description: |
+        `title` is required. Every writable field left out of the body is set to `null`.
+        A missing record gets `404` before the body is checked.
       operationId: replaceAnime
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeInput"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "200":
-          description: Anime record updated
+          description: Updated; the stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Anime"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     patch:
-      tags:
-        - Anime
-      summary: Partially update an anime record
+      tags: [Anime]
+      summary: Update some fields of an anime (admin)
+      description: |
+        Only the fields sent are changed. An empty object gets `400`. If `title` is sent it
+        must be a non-empty string.
       operationId: updateAnime
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/AnimeUpdate"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "200":
-          description: Anime record updated
+          description: Updated; the stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Anime"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
-        "415":
-          $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
-
-    delete:
-      tags:
-        - Anime
-      summary: Delete an anime record
-      operationId: deleteAnime
-      security:
-        - sessionCookie: []
-      responses:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "200":
-          description: Anime record deleted
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
-  /manga:
-    get:
-      tags:
-        - Manga
-      summary: Get all manga
-      operationId: getMangaList
-      parameters:
-        - $ref: "#/components/parameters/Page"
-        - $ref: "#/components/parameters/Limit"
+    delete:
+      tags: [Anime]
+      summary: Delete an anime (admin)
+      operationId: deleteAnime
+      security:
+        - sessionCookie: []
       responses:
         "200":
-          description: List of manga records
+          $ref: "#/components/responses/Deleted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  # ------------------------------------------------------------------ manga
+  /manga:
+    get:
+      tags: [Manga]
+      summary: List manga
+      description: |
+        Same behaviour as `GET /anime`, with `mangatype` instead of `showtype` and its own
+        allowed values.
+      operationId: listManga
+      parameters:
+        - $ref: "#/components/parameters/Search"
+        - name: mangatype
+          in: query
+          description: Manga type (matches the `manga_type` column exactly).
+          schema:
+            type: string
+            enum: [manga, novel, one-shot, manhua, manhwa, oel]
+        - name: agerating
+          in: query
+          description: Age rating (matches the `age_rating` column exactly).
+          schema:
+            type: string
+            enum: [G, PG, R, R18]
+        - name: category[]
+          in: query
+          description: |
+            Categories; a record must have **all** of the given categories in `genres`.
+            A single `category=Action` is also accepted.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [Action, Adventure, Comedy, Drama, Fantasy, Horror, Mystery, Romance,
+                     Sci-Fi, Slice of Life, Sports, Supernatural, Thriller, Mecha, Music,
+                     Psychological, School, Shounen, Seinen, Isekai]
+        - $ref: "#/components/parameters/Sort"
+        - name: limit
+          in: query
+          description: Records per page.
+          schema:
+            type: integer
+            enum: [10, 20, 50, 100]
+            default: 20
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Before"
+      responses:
+        "200":
+          description: One page of manga
+          headers:
+            X-Next-Cursor:
+              $ref: "#/components/headers/XNextCursor"
+            X-Prev-Cursor:
+              $ref: "#/components/headers/XPrevCursor"
           content:
             application/json:
               schema:
@@ -244,43 +327,39 @@ paths:
                   $ref: "#/components/schemas/Manga"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     post:
-      tags:
-        - Manga
-      summary: Create a manga record
+      tags: [Manga]
+      summary: Create a manga (admin)
+      description: Same rules as `POST /anime`, with the `MangaInput` fields.
       operationId: createManga
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaInput"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "201":
-          description: Manga record created
+          description: Created; the full stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Manga"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -289,484 +368,709 @@ paths:
       - $ref: "#/components/parameters/RecordId"
 
     get:
-      tags:
-        - Manga
-      summary: Get a manga by ID
-      operationId: getMangaById
+      tags: [Manga]
+      summary: Get one manga
+      operationId: getManga
       responses:
         "200":
-          description: Manga record found
+          description: The manga
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Manga"
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     put:
-      tags:
-        - Manga
-      summary: Replace a manga record
+      tags: [Manga]
+      summary: Replace a manga (admin)
+      description: |
+        `title` is required. Every writable field left out of the body is set to `null`.
+        A missing record gets `404` before the body is checked.
       operationId: replaceManga
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaInput"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "200":
-          description: Manga record updated
+          description: Updated; the stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Manga"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
     patch:
-      tags:
-        - Manga
-      summary: Partially update a manga record
+      tags: [Manga]
+      summary: Update some fields of a manga (admin)
+      description: |
+        Only the fields sent are changed. An empty object gets `400`. If `title` is sent it
+        must be a non-empty string.
       operationId: updateManga
+      security:
+        - sessionCookie: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/MangaUpdate"
-      security:
-        - sessionCookie: []
       responses:
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "200":
-          description: Manga record updated
+          description: Updated; the stored record is returned
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Manga"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
-        "415":
-          $ref: "#/components/responses/UnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/UnprocessableEntity"
-
-    delete:
-      tags:
-        - Manga
-      summary: Delete a manga record
-      operationId: deleteManga
-      security:
-        - sessionCookie: []
-      responses:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "200":
-          description: Manga record deleted
         "404":
           $ref: "#/components/responses/NotFound"
-        "406":
-          $ref: "#/components/responses/NotAcceptable"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/ServerError"
 
+    delete:
+      tags: [Manga]
+      summary: Delete a manga (admin)
+      operationId: deleteManga
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          $ref: "#/components/responses/Deleted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  # ------------------------------------------------------------------ favorites
+  /favorites:
+    get:
+      tags: [Favorites]
+      summary: List the user's favorites, or check one title
+      description: |
+        Without an ID: the logged-in user's favorites of one type, newest first.
+        With a valid `anime_id` / `manga_id`: whether that one title is a favorite.
+
+        `anime_id` / `manga_id` are the **Kitsu IDs** stored in `anime.anime_id` /
+        `manga.manga_id`, not the internal `id`.
+
+        The type comes from `type`; if it is left out it is `manga` when `manga_id` is in
+        the query, otherwise `anime`. An ID that is not a positive integer is ignored and
+        the list is returned instead.
+      operationId: listFavorites
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/FavoriteType"
+        - $ref: "#/components/parameters/FavoriteAnimeId"
+        - $ref: "#/components/parameters/FavoriteMangaId"
+      responses:
+        "200":
+          description: The list (array), or the check result (object) when an ID is given
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: array
+                    items:
+                      $ref: "#/components/schemas/AnimeFavorite"
+                  - type: array
+                    items:
+                      $ref: "#/components/schemas/MangaFavorite"
+                  - $ref: "#/components/schemas/FavoriteCheck"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    post:
+      tags: [Favorites]
+      summary: Add a favorite
+      description: |
+        Idempotent: `201` when the favorite is new, `200` when it was already there.
+        The ID may also be given in the query string. The type rules are the same as for
+        `GET`; a `type` in the query and in the body must agree. Sending both `anime_id`
+        and `manga_id` gets `400`. A `user_id` in the body is accepted but ignored: the
+        favorite always belongs to the logged-in user.
+
+        Database errors are mapped as follows (the body also contains `sqlstate`):
+        title does not exist `404`, duplicate `409`, schema problem `500`, anything else
+        `400`.
+      operationId: addFavorite
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/FavoriteType"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FavoriteInput"
+            examples:
+              anime:
+                value: { type: anime, anime_id: 1 }
+              manga:
+                value: { type: manga, manga_id: 7 }
+      responses:
+        "201":
+          description: Favorite added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteResult"
+        "200":
+          description: Already a favorite (nothing changed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteResult"
+        "400":
+          description: Invalid body, type or ID, or the database rejected the value
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteDbError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: That anime or manga does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteDbError"
+        "409":
+          description: Already in the favorites (unique constraint)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteDbError"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          description: The favorites table is missing the needed column, or another server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteDbError"
+
+    delete:
+      tags: [Favorites]
+      summary: Remove a favorite
+      description: |
+        The ID must be in the query string (no body is read). Returns `404` when the title
+        was not a favorite.
+      operationId: removeFavorite
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/FavoriteType"
+        - $ref: "#/components/parameters/FavoriteAnimeId"
+        - $ref: "#/components/parameters/FavoriteMangaId"
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  # ------------------------------------------------------------------ users
+  /user:
+    get:
+      tags: [Users]
+      summary: List users (admin)
+      description: |
+        20 users per page, ordered by `id`. Password hashes are never returned.
+        `POST /user` is effectively unsupported: no field is writable, so any body field
+        gets `400 Unknown field provided`.
+      operationId: listUsers
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: page
+          in: query
+          description: 1-based page number.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000000
+            default: 1
+      responses:
+        "200":
+          description: One page of users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /user/{id}:
+    parameters:
+      - $ref: "#/components/parameters/RecordId"
+
+    get:
+      tags: [Users]
+      summary: Get one user (admin)
+      operationId: getUser
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The user, without the password hash
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Users]
+      summary: Delete a user (admin)
+      description: |
+        Deletes the account. (`PUT` and `PATCH` on a user always get `400`, because no user
+        field is writable through the API.)
+      operationId: deleteUser
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          $ref: "#/components/responses/Deleted"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+# ==================================================================== components
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: PHPSESSID
-      description: >
-        Session cookie set by POST /login (HttpOnly, SameSite=Lax). Writes must be
-        same-origin and send Content-Type application/json; cross-site writes get 403.
-        CORS is not used for authentication: the API sends no Access-Control-Allow-Origin header.
+      description: |
+        PHP session cookie set when the user logs in through the website's `/login` form.
+        `HttpOnly`, `SameSite=Lax`, and `Secure` when the site is served over HTTPS.
 
   parameters:
     RecordId:
       name: id
       in: path
       required: true
-      description: Numeric ID of the record
+      description: Internal numeric ID (digits only; anything else gets `404 Endpoint not found`).
+      schema:
+        type: integer
+        minimum: 0
+
+    Search:
+      name: q
+      in: query
+      description: Case-insensitive title search ("contains"). `%` and `_` are matched literally.
+      schema:
+        type: string
+        maxLength: 100
+
+    Sort:
+      name: sort
+      in: query
+      description: |
+        Sort order. Records with no value for the sort field come last.
+        `default` is by `id`, ascending.
+      schema:
+        type: string
+        enum: [default, title_asc, title_desc, created_asc, created_desc,
+               popularity_asc, popularity_desc]
+        default: default
+
+    After:
+      name: after
+      in: query
+      description: |
+        Next page: the value of the previous response's `X-Next-Cursor` header. A cursor
+        only works with the same `sort` it was made for. Cannot be combined with `before`.
+      schema:
+        type: string
+
+    Before:
+      name: before
+      in: query
+      description: |
+        Previous page: the value of the previous response's `X-Prev-Cursor` header. Cannot
+        be combined with `after`.
+      schema:
+        type: string
+
+    FavoriteType:
+      name: type
+      in: query
+      description: Which kind of favorite (case-insensitive). See the operation for the default.
+      schema:
+        type: string
+        enum: [anime, manga]
+
+    FavoriteAnimeId:
+      name: anime_id
+      in: query
+      description: Kitsu ID of the anime (`anime.anime_id`). Not allowed with `type=manga`.
       schema:
         type: integer
         minimum: 1
 
-    Page:
-      name: page
+    FavoriteMangaId:
+      name: manga_id
       in: query
-      description: 1-based page number
+      description: Kitsu ID of the manga (`manga.manga_id`). Not allowed with `type=anime`.
       schema:
         type: integer
         minimum: 1
-        default: 1
 
-    Limit:
-      name: limit
-      in: query
-      description: Number of items per page (max 100)
+  headers:
+    XNextCursor:
+      description: Cursor for the next page; absent on the last page.
       schema:
-        type: integer
-        minimum: 1
-        maximum: 100
-        default: 20
+        type: string
+    XPrevCursor:
+      description: Cursor for the previous page; absent on the first page.
+      schema:
+        type: string
 
   schemas:
+    # ---------------------------------------------------------------- catalogue
     Anime:
       type: object
+      description: A row of the `anime` table (all columns are returned).
+      required: [id, title]
       properties:
-        id:
-          type: integer
-          example: 1
-        title:
-          type: string
-          example: Fullmetal Alchemist
-        season_aired:
-          type: string
+        id:            { type: integer, example: 1, description: Internal ID }
+        anime_id:      { type: string, nullable: true, example: "1", description: Kitsu ID }
+        slug:          { type: string, nullable: true, example: cowboy-bebop }
+        image:         { type: string, nullable: true, description: Poster image URL }
+        title:         { type: string, nullable: true, example: Cowboy Bebop }
+        synopsis:      { type: string, nullable: true }
+        age_rating:    { type: string, nullable: true, example: R }
+        created_at:    { type: string, nullable: true, example: "2013-02-20 06:16:02" }
+        end_date:      { type: string, nullable: true, example: "1999-04-24" }
+        episode_count: { type: integer, nullable: true, example: 26 }
+        popularity_rank: { type: integer, nullable: true, example: 25 }
+        show_type:     { type: string, nullable: true, example: TV }
+        status:        { type: string, nullable: true, example: finished }
+        kitsu_url:     { type: string, nullable: true, example: "https://kitsu.io/anime/cowboy-bebop" }
+        genres:
+          type: array
           nullable: true
-          example: Spring
-        year_aired:
-          type: integer
-          nullable: true
-          example: 2009
-        number_of_episodes:
-          type: integer
-          nullable: true
-          example: 64
-        number_of_seasons:
-          type: integer
-          nullable: true
-          example: 1
-        studio:
-          type: string
-          nullable: true
-          example: Bones
-        genre:
-          type: string
-          nullable: true
-          example: Action, Fantasy
-        status:
-          type: string
-          nullable: true
-          example: Completed
-      required:
-        - id
-        - title
+          items: { type: string }
+          example: [Action, Adventure]
 
     AnimeInput:
       type: object
-      required:
-        - title
-      properties:
-        title:
-          type: string
-          minLength: 1
-          example: Fullmetal Alchemist
-        season_aired:
-          type: string
-          nullable: true
-        year_aired:
-          type: integer
-          nullable: true
-        number_of_episodes:
-          type: integer
-          minimum: 0
-          nullable: true
-        number_of_seasons:
-          type: integer
-          minimum: 0
-          nullable: true
-        studio:
-          type: string
-          nullable: true
-        genre:
-          type: string
-          nullable: true
-        status:
-          type: string
-          nullable: true
+      description: Writable anime fields (`app/config/catalogue-fields.php`). `id` and `genres` are not writable.
+      additionalProperties: false
+      required: [title]
+      properties: &animeFields
+        title:         { type: string, minLength: 1 }
+        anime_id:      { type: string, nullable: true, description: Kitsu ID (must be unique) }
+        slug:          { type: string, nullable: true }
+        image:         { type: string, nullable: true }
+        synopsis:      { type: string, nullable: true }
+        age_rating:    { type: string, nullable: true }
+        created_at:    { type: string, nullable: true }
+        end_date:      { type: string, nullable: true }
+        episode_count: { type: integer, nullable: true }
+        popularity_rank: { type: integer, nullable: true }
+        show_type:     { type: string, nullable: true }
+        status:        { type: string, nullable: true }
+        kitsu_url:     { type: string, nullable: true }
 
     AnimeUpdate:
       type: object
+      description: Any non-empty subset of the `AnimeInput` fields.
+      additionalProperties: false
       minProperties: 1
-      properties:
-        title:
-          type: string
-          minLength: 1
-        season_aired:
-          type: string
-          nullable: true
-        year_aired:
-          type: integer
-          nullable: true
-        number_of_episodes:
-          type: integer
-          minimum: 0
-          nullable: true
-        number_of_seasons:
-          type: integer
-          minimum: 0
-          nullable: true
-        studio:
-          type: string
-          nullable: true
-        genre:
-          type: string
-          nullable: true
-        status:
-          type: string
-          nullable: true
+      properties: *animeFields
 
     Manga:
       type: object
+      description: A row of the `manga` table (all columns are returned).
+      required: [id, title]
       properties:
-        id:
-          type: integer
-          example: 1
-        title:
-          type: string
-          example: One Piece
-        author:
-          type: string
+        id:            { type: integer, example: 1, description: Internal ID }
+        manga_id:      { type: string, nullable: true, example: "7", description: Kitsu ID }
+        slug:          { type: string, nullable: true }
+        image:         { type: string, nullable: true, description: Poster image URL }
+        title:         { type: string, nullable: true, example: Berserk }
+        synopsis:      { type: string, nullable: true }
+        age_rating:    { type: string, nullable: true, example: R }
+        created_at:    { type: string, nullable: true }
+        end_date:      { type: string, nullable: true }
+        chapter_count: { type: integer, nullable: true }
+        volume_count:  { type: integer, nullable: true }
+        popularity_rank: { type: integer, nullable: true }
+        manga_type:    { type: string, nullable: true, example: manga }
+        serialization: { type: string, nullable: true }
+        status:        { type: string, nullable: true }
+        kitsu_url:     { type: string, nullable: true }
+        genres:
+          type: array
           nullable: true
-          example: Eiichiro Oda
-        year_published:
-          type: integer
-          nullable: true
-          example: 1997
-        number_of_volumes:
-          type: integer
-          nullable: true
-          example: 110
-        number_of_chapters:
-          type: integer
-          nullable: true
-          example: 1120
-        genre:
-          type: string
-          nullable: true
-          example: Adventure
-        status:
-          type: string
-          nullable: true
-          example: Ongoing
-      required:
-        - id
-        - title
+          items: { type: string }
 
     MangaInput:
       type: object
-      required:
-        - title
-      properties:
-        title:
-          type: string
-          minLength: 1
-          example: One Piece
-        author:
-          type: string
-          nullable: true
-        year_published:
-          type: integer
-          nullable: true
-        number_of_volumes:
-          type: integer
-          minimum: 0
-          nullable: true
-        number_of_chapters:
-          type: integer
-          minimum: 0
-          nullable: true
-        genre:
-          type: string
-          nullable: true
-        status:
-          type: string
-          nullable: true
+      description: Writable manga fields (`app/config/catalogue-fields.php`). `id` and `genres` are not writable.
+      additionalProperties: false
+      required: [title]
+      properties: &mangaFields
+        title:         { type: string, minLength: 1 }
+        manga_id:      { type: string, nullable: true, description: Kitsu ID (must be unique) }
+        slug:          { type: string, nullable: true }
+        image:         { type: string, nullable: true }
+        synopsis:      { type: string, nullable: true }
+        age_rating:    { type: string, nullable: true }
+        created_at:    { type: string, nullable: true }
+        end_date:      { type: string, nullable: true }
+        chapter_count: { type: integer, nullable: true }
+        volume_count:  { type: integer, nullable: true }
+        popularity_rank: { type: integer, nullable: true }
+        manga_type:    { type: string, nullable: true }
+        serialization: { type: string, nullable: true }
+        status:        { type: string, nullable: true }
+        kitsu_url:     { type: string, nullable: true }
 
     MangaUpdate:
       type: object
+      description: Any non-empty subset of the `MangaInput` fields.
+      additionalProperties: false
       minProperties: 1
-      properties:
-        title:
-          type: string
-          minLength: 1
-        author:
-          type: string
-          nullable: true
-        year_published:
-          type: integer
-          nullable: true
-        number_of_volumes:
-          type: integer
-          minimum: 0
-          nullable: true
-        number_of_chapters:
-          type: integer
-          minimum: 0
-          nullable: true
-        genre:
-          type: string
-          nullable: true
-        status:
-          type: string
-          nullable: true
+      properties: *mangaFields
 
-    Favorite:
+    # ---------------------------------------------------------------- favorites
+    AnimeFavorite:
       type: object
+      description: One anime favorite joined with its catalogue record (catalogue fields are null if the anime is gone).
       properties:
-        id:
-          type: integer
-        user_id:
-          type: integer
-        anime_id:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-      required:
-        - id
-        - user_id
-        - anime_id
+        id:              { type: integer, nullable: true, description: Internal anime ID }
+        anime_id:        { type: string, description: Kitsu ID }
+        created_at:      { type: string, description: When it was added }
+        title:           { type: string, nullable: true }
+        image:           { type: string, nullable: true }
+        episode_count:   { type: integer, nullable: true }
+        show_type:       { type: string, nullable: true }
+        age_rating:      { type: string, nullable: true }
+        popularity_rank: { type: integer, nullable: true }
+        status:          { type: string, nullable: true }
+
+    MangaFavorite:
+      type: object
+      description: One manga favorite joined with its catalogue record (catalogue fields are null if the manga is gone).
+      properties:
+        id:            { type: integer, nullable: true, description: Internal manga ID }
+        manga_id:      { type: string, description: Kitsu ID }
+        created_at:    { type: string, description: When it was added }
+        title:         { type: string, nullable: true }
+        image:         { type: string, nullable: true }
+        chapter_count: { type: integer, nullable: true }
+        volume_count:  { type: integer, nullable: true }
+        manga_type:    { type: string, nullable: true }
+        serialization: { type: string, nullable: true }
+        status:        { type: string, nullable: true }
+
+    FavoriteCheck:
+      type: object
+      description: Result of `GET /favorites` with an ID. Contains `anime_id` or `manga_id` to match `type`.
+      required: [type, isFavorite]
+      properties:
+        type:       { type: string, enum: [anime, manga] }
+        anime_id:   { type: integer }
+        manga_id:   { type: integer }
+        isFavorite: { type: boolean }
+      example: { type: anime, anime_id: 1, isFavorite: true }
 
     FavoriteInput:
-      oneOf:
-        - $ref: "#/components/schemas/AnimeFavoriteInput"
-        - $ref: "#/components/schemas/MangaFavoriteInput"
-      discriminator:
-        propertyName: type
-        mapping:
-          anime: "#/components/schemas/AnimeFavoriteInput"
-          manga: "#/components/schemas/MangaFavoriteInput"
-
-    AnimeFavoriteInput:
       type: object
+      description: |
+        Give exactly one of `anime_id` / `manga_id` (Kitsu IDs). `type` is optional
+        (see the operation). Any other field gets `400`.
       additionalProperties: false
-      required:
-        - type
-        - anime_id
       properties:
-        type:
-          type: string
-          enum: [anime]
-        anime_id:
-          type: integer
-          minimum: 1
-
-    MangaFavoriteInput:
-      type: object
-      additionalProperties: false
-      required:
-        - type
-        - manga_id
-      properties:
-        type:
-          type: string
-          enum: [manga]
-        manga_id:
-          type: integer
-          minimum: 1
+        type:     { type: string, enum: [anime, manga] }
+        anime_id: { type: integer, minimum: 1 }
+        manga_id: { type: integer, minimum: 1 }
+        user_id:  { type: integer, description: Accepted but ignored }
 
     FavoriteResult:
-      oneOf:
-        - type: object
-          required: [success, type, anime_id]
-          properties:
-            success:
-              type: boolean
-            type:
-              type: string
-              enum: [anime]
-            anime_id:
-              type: integer
-        - type: object
-          required: [success, type, manga_id]
-          properties:
-            success:
-              type: boolean
-            type:
-              type: string
-              enum: [manga]
-            manga_id:
-              type: integer
+      type: object
+      description: Contains `anime_id` or `manga_id` to match `type`.
+      required: [success, type]
+      properties:
+        success:  { type: boolean, enum: [true] }
+        type:     { type: string, enum: [anime, manga] }
+        anime_id: { type: integer }
+        manga_id: { type: integer }
+      example: { success: true, type: anime, anime_id: 1 }
+
+    FavoriteDbError:
+      type: object
+      description: Error from `POST /favorites`. `sqlstate` is present when the database refused the insert.
+      required: [error]
+      properties:
+        error:    { type: string, example: That anime does not exist. }
+        sqlstate: { type: string, example: "23503" }
+
+    # ---------------------------------------------------------------- users
+    User:
+      type: object
+      description: A row of the `user` table without `password`.
+      properties:
+        id:          { type: integer }
+        first_name:  { type: string }
+        username:    { type: string }
+        email:       { type: string, format: email }
+        phoneNumber: { type: string, nullable: true }
+        createdAt:   { type: string }
+        is_admin:    { type: boolean }
+
+    # ---------------------------------------------------------------- shared
+    Success:
+      type: object
+      required: [success]
+      properties:
+        success: { type: boolean, enum: [true] }
+
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string, example: Record deleted successfully }
 
     Error:
       type: object
+      required: [error]
       properties:
-        error:
-          type: string
-          example: Endpoint not found
-      required:
-        - error
+        error: { type: string, example: Record not found }
 
   responses:
+    Deleted:
+      description: Deleted
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+
+    BadRequest:
+      description: |
+        Invalid query or body. Messages include `Invalid JSON object`,
+        `Unknown field provided`, `A non-empty title is required`, `Title cannot be empty`,
+        `Invalid limit. Allowed: …`, `Invalid sort. Allowed: …`,
+        `Invalid or expired cursor. Go back to the first page.`,
+        `Invalid type. Allowed: anime, manga`, `A valid anime_id is required`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
     Unauthorized:
-      description: Not logged in
+      description: Not logged in (`Login required`)
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
 
     Forbidden:
-      description: Logged in but not allowed (not an admin), or a cross-site request was refused
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-
-    BadRequest:
-      description: Invalid request or input
+      description: |
+        Logged in but not an admin (`Admin access required`), or a write request the
+        browser marked as cross-site (`Cross-site request refused`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
 
     NotFound:
-      description: Record or endpoint not found
+      description: |
+        `Record not found`, `Favorite not found`, or `Endpoint not found` for an unknown
+        path.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
 
-    NotAcceptable:
-      description: The Accept header does not allow application/json
+    MethodNotAllowed:
+      description: Method not supported on this path; the `Allow` header lists the ones that are.
+      headers:
+        Allow:
+          schema: { type: string, example: "GET, POST, OPTIONS" }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
 
     UnsupportedMediaType:
-      description: Content-Type must be application/json on requests with a body
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-
-    UnprocessableEntity:
-      description: Request body failed validation
+      description: "`Content-Type must be application/json` (POST, PUT and PATCH only)"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
 
     ServerError:
-      description: Internal server or database error
+      description: |
+        `Server configuration error.` (no `.env`), `Database connection failed`,
+        `Could not load favorites.`, or the generic `Something went wrong. Please try again.`
+        for any other unexpected error. Details are only written to the server log.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
